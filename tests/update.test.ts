@@ -662,3 +662,164 @@ describe("update --check-only (Phase 1 slice-1)", () => {
     expect(parsed.exit_code).toBe(2);
   });
 });
+
+describe("update JSON path contract (multi-runtime & hermes profiles)", () => {
+  function seedHermesSkill(name: string, sha: string, profile?: string) {
+    const dir = profile
+      ? join(tmpHome, ".hermes", "profiles", profile, "skills", "tranfu", name)
+      : join(tmpHome, ".hermes", "skills", "tranfu", name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "SKILL.md"),
+      `---
+name: ${name}
+description: ${name} desc
+installed_by: tranfu-skills
+installed_version: ${sha}
+installed_at: 2026-01-01
+installed_source: own
+---
+# old body
+`
+    );
+    return dir;
+  }
+
+  it("same-name skill across claude-code and codex emits distinct canonical paths in check-only and update JSON", async () => {
+    const claudePath = seedSkill("claude", "skill-a", "old-sha-a");
+    const codexPath = seedSkill("codex", "skill-a", "old-sha-a");
+    vi.stubGlobal(
+      "fetch",
+      mockFetchSequence(baseIndex, [
+        "---\nname: skill-a\ndescription: new\n---\n# new body",
+        "---\nname: skill-a\ndescription: new\n---\n# new body",
+      ])
+    );
+
+    const { updateCommand } = await loadUpdate({});
+    const stdoutSpy = vi
+      .spyOn(process.stdout, "write")
+      .mockImplementation(() => true);
+
+    await updateCommand({ checkOnly: true, skillsOnly: true, json: true });
+    const checkParsed = JSON.parse(stdoutSpy.mock.calls.map((c) => c[0]).join(""));
+    expect(checkParsed.skills).toHaveLength(2);
+    expect(checkParsed.skills).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "skill-a",
+          status: "outdated",
+          runtime: "claude-code",
+          scope: { kind: "user" },
+          path: claudePath,
+        }),
+        expect.objectContaining({
+          name: "skill-a",
+          status: "outdated",
+          runtime: "codex",
+          scope: { kind: "user" },
+          path: codexPath,
+        }),
+      ])
+    );
+
+    stdoutSpy.mockClear();
+    vi.stubGlobal(
+      "fetch",
+      mockFetchSequence(baseIndex, [
+        "---\nname: skill-a\ndescription: new\n---\n# new body",
+        "---\nname: skill-a\ndescription: new\n---\n# new body",
+      ])
+    );
+
+    await updateCommand({ skillsOnly: true, json: true });
+    const updateParsed = JSON.parse(stdoutSpy.mock.calls.map((c) => c[0]).join(""));
+    expect(updateParsed.skills).toHaveLength(2);
+    expect(updateParsed.skills).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "skill-a",
+          status: "updated",
+          runtime: "claude-code",
+          scope: "user",
+          path: claudePath,
+        }),
+        expect.objectContaining({
+          name: "skill-a",
+          status: "updated",
+          runtime: "codex",
+          scope: "user",
+          path: codexPath,
+        }),
+      ])
+    );
+    expect(readFileSync(join(claudePath, "SKILL.md"), "utf8")).toContain("installed_version: new-sha-a");
+    expect(readFileSync(join(codexPath, "SKILL.md"), "utf8")).toContain("installed_version: new-sha-a");
+  });
+
+  it("hermes default and named profile emit distinct canonical paths in check-only and update JSON", async () => {
+    const defaultPath = seedHermesSkill("skill-a", "old-sha-a");
+    const profilePath = seedHermesSkill("skill-a", "old-sha-a", "work");
+    vi.stubGlobal("fetch", mockFetchSequence(baseIndex, []));
+
+    const { updateCommand } = await loadUpdate({});
+    const stdoutSpy = vi
+      .spyOn(process.stdout, "write")
+      .mockImplementation(() => true);
+
+    await updateCommand({ checkOnly: true, skillsOnly: true, json: true });
+    const checkParsed = JSON.parse(stdoutSpy.mock.calls.map((c) => c[0]).join(""));
+    expect(checkParsed.skills).toHaveLength(2);
+    expect(checkParsed.skills).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "skill-a",
+          status: "outdated",
+          runtime: "hermes",
+          scope: { kind: "user" },
+          path: defaultPath,
+        }),
+        expect.objectContaining({
+          name: "skill-a",
+          status: "outdated",
+          runtime: "hermes",
+          scope: { kind: "profile", name: "work" },
+          path: profilePath,
+        }),
+      ])
+    );
+
+    stdoutSpy.mockClear();
+    vi.stubGlobal(
+      "fetch",
+      mockFetchSequence(baseIndex, [
+        "---\nname: skill-a\ndescription: new\n---\n# new body",
+        "---\nname: skill-a\ndescription: new\n---\n# new body",
+      ])
+    );
+
+    await updateCommand({ skillsOnly: true, json: true });
+    const updateParsed = JSON.parse(stdoutSpy.mock.calls.map((c) => c[0]).join(""));
+    expect(updateParsed.skills).toHaveLength(2);
+    expect(updateParsed.skills).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "skill-a",
+          status: "updated",
+          runtime: "hermes",
+          scope: "user",
+          path: defaultPath,
+        }),
+        expect.objectContaining({
+          name: "skill-a",
+          status: "updated",
+          runtime: "hermes",
+          scope: "profile:work",
+          path: profilePath,
+        }),
+      ])
+    );
+    expect(readFileSync(join(defaultPath, "SKILL.md"), "utf8")).toContain("installed_version: new-sha-a");
+    expect(readFileSync(join(profilePath, "SKILL.md"), "utf8")).toContain("installed_version: new-sha-a");
+  });
+});
