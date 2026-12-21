@@ -664,6 +664,16 @@ describe("update --check-only (Phase 1 slice-1)", () => {
 });
 
 describe("update JSON path contract (multi-runtime & hermes profiles)", () => {
+  function mockFetchByUrl(indexBody: unknown, skillBody: string) {
+    return vi.fn().mockImplementation(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("index.json")) {
+        return new Response(JSON.stringify(indexBody), { status: 200 });
+      }
+      return new Response(skillBody, { status: 200 });
+    });
+  }
+
   function seedHermesSkill(name: string, sha: string, profile?: string) {
     const dir = profile
       ? join(tmpHome, ".hermes", "profiles", profile, "skills", "tranfu", name)
@@ -688,13 +698,8 @@ installed_source: own
   it("same-name skill across claude-code and codex emits distinct canonical paths in check-only and update JSON", async () => {
     const claudePath = seedSkill("claude", "skill-a", "old-sha-a");
     const codexPath = seedSkill("codex", "skill-a", "old-sha-a");
-    vi.stubGlobal(
-      "fetch",
-      mockFetchSequence(baseIndex, [
-        "---\nname: skill-a\ndescription: new\n---\n# new body",
-        "---\nname: skill-a\ndescription: new\n---\n# new body",
-      ])
-    );
+    const newSkillBody = "---\nname: skill-a\ndescription: new\n---\n# new body";
+    vi.stubGlobal("fetch", mockFetchByUrl(baseIndex, newSkillBody));
 
     const { updateCommand } = await loadUpdate({});
     const stdoutSpy = vi
@@ -724,13 +729,6 @@ installed_source: own
     );
 
     stdoutSpy.mockClear();
-    vi.stubGlobal(
-      "fetch",
-      mockFetchSequence(baseIndex, [
-        "---\nname: skill-a\ndescription: new\n---\n# new body",
-        "---\nname: skill-a\ndescription: new\n---\n# new body",
-      ])
-    );
 
     await updateCommand({ skillsOnly: true, json: true });
     const updateParsed = JSON.parse(stdoutSpy.mock.calls.map((c) => c[0]).join(""));
@@ -753,14 +751,21 @@ installed_source: own
         }),
       ])
     );
-    expect(readFileSync(join(claudePath, "SKILL.md"), "utf8")).toContain("installed_version: new-sha-a");
-    expect(readFileSync(join(codexPath, "SKILL.md"), "utf8")).toContain("installed_version: new-sha-a");
+    const claudeUpdated = readFileSync(join(claudePath, "SKILL.md"), "utf8");
+    const codexUpdated = readFileSync(join(codexPath, "SKILL.md"), "utf8");
+    expect(claudeUpdated).toContain("installed_version: new-sha-a");
+    expect(claudeUpdated).toContain("# new body");
+    expect(claudeUpdated).not.toContain("# old body");
+    expect(codexUpdated).toContain("installed_version: new-sha-a");
+    expect(codexUpdated).toContain("# new body");
+    expect(codexUpdated).not.toContain("# old body");
   });
 
   it("hermes default and named profile emit distinct canonical paths in check-only and update JSON", async () => {
     const defaultPath = seedHermesSkill("skill-a", "old-sha-a");
     const profilePath = seedHermesSkill("skill-a", "old-sha-a", "work");
-    vi.stubGlobal("fetch", mockFetchSequence(baseIndex, []));
+    const newSkillBody = "---\nname: skill-a\ndescription: new\n---\n# new body";
+    vi.stubGlobal("fetch", mockFetchByUrl(baseIndex, newSkillBody));
 
     const { updateCommand } = await loadUpdate({});
     const stdoutSpy = vi
@@ -790,13 +795,6 @@ installed_source: own
     );
 
     stdoutSpy.mockClear();
-    vi.stubGlobal(
-      "fetch",
-      mockFetchSequence(baseIndex, [
-        "---\nname: skill-a\ndescription: new\n---\n# new body",
-        "---\nname: skill-a\ndescription: new\n---\n# new body",
-      ])
-    );
 
     await updateCommand({ skillsOnly: true, json: true });
     const updateParsed = JSON.parse(stdoutSpy.mock.calls.map((c) => c[0]).join(""));
@@ -819,7 +817,13 @@ installed_source: own
         }),
       ])
     );
-    expect(readFileSync(join(defaultPath, "SKILL.md"), "utf8")).toContain("installed_version: new-sha-a");
-    expect(readFileSync(join(profilePath, "SKILL.md"), "utf8")).toContain("installed_version: new-sha-a");
+    const defaultUpdated = readFileSync(join(defaultPath, "SKILL.md"), "utf8");
+    const profileUpdated = readFileSync(join(profilePath, "SKILL.md"), "utf8");
+    expect(defaultUpdated).toContain("installed_version: new-sha-a");
+    expect(defaultUpdated).toContain("# new body");
+    expect(defaultUpdated).not.toContain("# old body");
+    expect(profileUpdated).toContain("installed_version: new-sha-a");
+    expect(profileUpdated).toContain("# new body");
+    expect(profileUpdated).not.toContain("# old body");
   });
 });
