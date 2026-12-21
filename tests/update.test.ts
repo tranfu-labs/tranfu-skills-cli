@@ -662,3 +662,168 @@ describe("update --check-only (Phase 1 slice-1)", () => {
     expect(parsed.exit_code).toBe(2);
   });
 });
+
+describe("update JSON path contract (multi-runtime & hermes profiles)", () => {
+  function mockFetchByUrl(indexBody: unknown, skillBody: string) {
+    return vi.fn().mockImplementation(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("index.json")) {
+        return new Response(JSON.stringify(indexBody), { status: 200 });
+      }
+      return new Response(skillBody, { status: 200 });
+    });
+  }
+
+  function seedHermesSkill(name: string, sha: string, profile?: string) {
+    const dir = profile
+      ? join(tmpHome, ".hermes", "profiles", profile, "skills", "tranfu", name)
+      : join(tmpHome, ".hermes", "skills", "tranfu", name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "SKILL.md"),
+      `---
+name: ${name}
+description: ${name} desc
+installed_by: tranfu-skills
+installed_version: ${sha}
+installed_at: 2026-01-01
+installed_source: own
+---
+# old body
+`
+    );
+    return dir;
+  }
+
+  it("same-name skill across claude-code and codex emits distinct canonical paths in check-only and update JSON", async () => {
+    const claudePath = seedSkill("claude", "skill-a", "old-sha-a");
+    const codexPath = seedSkill("codex", "skill-a", "old-sha-a");
+    const newSkillBody = "---\nname: skill-a\ndescription: new\n---\n# new body";
+    vi.stubGlobal("fetch", mockFetchByUrl(baseIndex, newSkillBody));
+
+    const { updateCommand } = await loadUpdate({});
+    const stdoutSpy = vi
+      .spyOn(process.stdout, "write")
+      .mockImplementation(() => true);
+
+    await updateCommand({ checkOnly: true, skillsOnly: true, json: true });
+    const checkParsed = JSON.parse(stdoutSpy.mock.calls.map((c) => c[0]).join(""));
+    expect(checkParsed.skills).toHaveLength(2);
+    expect(checkParsed.skills).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "skill-a",
+          status: "outdated",
+          runtime: "claude-code",
+          scope: { kind: "user" },
+          path: claudePath,
+        }),
+        expect.objectContaining({
+          name: "skill-a",
+          status: "outdated",
+          runtime: "codex",
+          scope: { kind: "user" },
+          path: codexPath,
+        }),
+      ])
+    );
+
+    stdoutSpy.mockClear();
+
+    await updateCommand({ skillsOnly: true, json: true });
+    const updateParsed = JSON.parse(stdoutSpy.mock.calls.map((c) => c[0]).join(""));
+    expect(updateParsed.skills).toHaveLength(2);
+    expect(updateParsed.skills).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "skill-a",
+          status: "updated",
+          runtime: "claude-code",
+          scope: "user",
+          path: claudePath,
+        }),
+        expect.objectContaining({
+          name: "skill-a",
+          status: "updated",
+          runtime: "codex",
+          scope: "user",
+          path: codexPath,
+        }),
+      ])
+    );
+    const claudeUpdated = readFileSync(join(claudePath, "SKILL.md"), "utf8");
+    const codexUpdated = readFileSync(join(codexPath, "SKILL.md"), "utf8");
+    expect(claudeUpdated).toContain("installed_version: new-sha-a");
+    expect(claudeUpdated).toContain("# new body");
+    expect(claudeUpdated).not.toContain("# old body");
+    expect(codexUpdated).toContain("installed_version: new-sha-a");
+    expect(codexUpdated).toContain("# new body");
+    expect(codexUpdated).not.toContain("# old body");
+  });
+
+  it("hermes default and named profile emit distinct canonical paths in check-only and update JSON", async () => {
+    const defaultPath = seedHermesSkill("skill-a", "old-sha-a");
+    const profilePath = seedHermesSkill("skill-a", "old-sha-a", "work");
+    const newSkillBody = "---\nname: skill-a\ndescription: new\n---\n# new body";
+    vi.stubGlobal("fetch", mockFetchByUrl(baseIndex, newSkillBody));
+
+    const { updateCommand } = await loadUpdate({});
+    const stdoutSpy = vi
+      .spyOn(process.stdout, "write")
+      .mockImplementation(() => true);
+
+    await updateCommand({ checkOnly: true, skillsOnly: true, json: true });
+    const checkParsed = JSON.parse(stdoutSpy.mock.calls.map((c) => c[0]).join(""));
+    expect(checkParsed.skills).toHaveLength(2);
+    expect(checkParsed.skills).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "skill-a",
+          status: "outdated",
+          runtime: "hermes",
+          scope: { kind: "user" },
+          path: defaultPath,
+        }),
+        expect.objectContaining({
+          name: "skill-a",
+          status: "outdated",
+          runtime: "hermes",
+          scope: { kind: "profile", name: "work" },
+          path: profilePath,
+        }),
+      ])
+    );
+
+    stdoutSpy.mockClear();
+
+    await updateCommand({ skillsOnly: true, json: true });
+    const updateParsed = JSON.parse(stdoutSpy.mock.calls.map((c) => c[0]).join(""));
+    expect(updateParsed.skills).toHaveLength(2);
+    expect(updateParsed.skills).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "skill-a",
+          status: "updated",
+          runtime: "hermes",
+          scope: "user",
+          path: defaultPath,
+        }),
+        expect.objectContaining({
+          name: "skill-a",
+          status: "updated",
+          runtime: "hermes",
+          scope: "profile:work",
+          path: profilePath,
+        }),
+      ])
+    );
+    const defaultUpdated = readFileSync(join(defaultPath, "SKILL.md"), "utf8");
+    const profileUpdated = readFileSync(join(profilePath, "SKILL.md"), "utf8");
+    expect(defaultUpdated).toContain("installed_version: new-sha-a");
+    expect(defaultUpdated).toContain("# new body");
+    expect(defaultUpdated).not.toContain("# old body");
+    expect(profileUpdated).toContain("installed_version: new-sha-a");
+    expect(profileUpdated).toContain("# new body");
+    expect(profileUpdated).not.toContain("# old body");
+  });
+});
